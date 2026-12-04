@@ -25,10 +25,10 @@ RED='\033[0;31m'
 NC='\033[0m'
 
 clear
-echo -e "${CYAN}=============================${NC}"
-echo -e "${GREEN}    CONVERT PDF TO HTML         ${NC}"
-echo -e "${GREEN} CREATED BY MARNEZ CREATION   ${NC}"
-echo -e "${CYAN}=============================${NC}"
+echo -e "${CYAN}====================================================${NC}"
+echo -e "${GREEN}  PDF SPECTRO TO HTML INTERACTIVE - TUAN MUDA       ${NC}"
+echo -e "${GREEN}  (mode presisi: baca garis, sel, warna & posisi)   ${NC}"
+echo -e "${CYAN}====================================================${NC}"
 
 # poppler-utils (pdftoppm, untuk logo) + python3 + pdfplumber (geometri PDF)
 NEED_APT=0
@@ -99,15 +99,64 @@ BASE_NAME="${FILE_NAME%.*}"
 OUTPUT_HTML="$FILE_DIR/${BASE_NAME}_interaktif.html"
 
 # ====================================================
+# VOID 2B: MENU UKURAN KERTAS, MARGIN & PADDING
+# ====================================================
+echo -e "\n${CYAN}--- UKURAN KERTAS HASIL HTML ---${NC}"
+echo -e " ${GREEN}[1]${NC} A4  (210 x 297 mm)"
+echo -e " ${GREEN}[2]${NC} A3  (297 x 420 mm)"
+echo -e " ${GREEN}[3]${NC} Sesuai ukuran PDF asli"
+echo -e "${YELLOW}Pilih ukuran (Enter = 1):${NC}"
+read -r PAPER_CHOICE
+case "$PAPER_CHOICE" in
+    2) PAPER="A3"; PAPER_LABEL="A3" ;;
+    3) PAPER="ORI"; PAPER_LABEL="Sesuai PDF asli" ;;
+    *) PAPER="A4"; PAPER_LABEL="A4" ;;
+esac
+
+is_num() { [[ "$1" =~ ^[0-9]+([.][0-9]+)?$ ]]; }
+
+echo -e "${YELLOW}Margin / jarak ke tepi kertas dalam mm (Enter = 5):${NC}"
+read -r MARGIN_MM
+is_num "$MARGIN_MM" || MARGIN_MM=5
+
+echo -e "${YELLOW}Padding / ruang tambahan di dalam margin dalam mm (Enter = 0):${NC}"
+read -r PADDING_MM
+is_num "$PADDING_MM" || PADDING_MM=0
+
+echo -e "${CYAN}[+] Kertas: $PAPER_LABEL | Margin: ${MARGIN_MM} mm | Padding: ${PADDING_MM} mm${NC}"
+
+# ====================================================
 # VOID 3: PARSER GEOMETRI PDF -> HTML INTERAKTIF
 # ====================================================
 echo -e "\n${CYAN}[+] Membaca struktur PDF & menyusun HTML presisi...${NC}"
 
-python3 - "$SELECTED_FILE" "$OUTPUT_HTML" "$BASE_NAME" << 'EOF'
+python3 - "$SELECTED_FILE" "$OUTPUT_HTML" "$BASE_NAME" "$PAPER" "$MARGIN_MM" "$PADDING_MM" << 'EOF'
 import sys, os, html, base64, bisect, subprocess, tempfile, collections
 import pdfplumber
 
 pdf_path, html_path, base_name = sys.argv[1], sys.argv[2], sys.argv[3]
+PAPER = sys.argv[4] if len(sys.argv) > 4 else 'ORI'
+MARGIN_MM = float(sys.argv[5]) if len(sys.argv) > 5 else 0.0
+PADDING_MM = float(sys.argv[6]) if len(sys.argv) > 6 else 0.0
+PAPERS = {'A4': (595.276, 841.89), 'A3': (841.89, 1190.551)}
+MM = 72.0 / 25.4
+
+def target_page(PW, PH):
+    """ukuran kertas tujuan + skala & posisi isi (orientasi mengikuti PDF)"""
+    if PAPER in PAPERS:
+        TW, TH = PAPERS[PAPER]
+        if PW > PH:
+            TW, TH = TH, TW
+    else:
+        TW, TH = PW, PH
+    inset = (MARGIN_MM + PADDING_MM) * MM
+    aw, ah = TW - 2 * inset, TH - 2 * inset
+    if aw <= 10 or ah <= 10:
+        inset, aw, ah = 0.0, TW, TH
+    k = min(aw / PW, ah / PH)
+    ox = inset + (aw - PW * k) / 2.0
+    oy = inset
+    return TW, TH, k, ox, oy
 BASELINE = 0.84          # posisi baseline di dalam line-box (satuan em)
 
 
@@ -793,8 +842,10 @@ def render_page(page, pageno):
     for s in make_rot_segments(free_rot):
         out.append(seg_html(s, 0, 0))
 
-    return '<div class="wrap"><div class="sheet" style="width:%spt;height:%spt">%s</div></div>' % (
-        fmt(PW), fmt(PH), ''.join(out))
+    TW, TH, k, ox, oy = target_page(PW, PH)
+    return ('<div class="wrap"><div class="sheet" style="width:%spt;height:%spt">'
+            '<div class="inner" style="left:%spt;top:%spt;width:%spt;height:%spt;transform:scale(%s)">%s</div>'
+            '</div></div>') % (fmt(TW), fmt(TH), fmt(ox), fmt(oy), fmt(PW), fmt(PH), ('%.5f' % k), ''.join(out))
 
 
 # ---------------------------------------------------------------- susun dokumen
@@ -819,6 +870,8 @@ body { font-family: Roboto, "Segoe UI", Arial, Helvetica, sans-serif; background
 .wrap { margin: 16px auto 0; position: relative; }
 .sheet { position: relative; background: #fff; transform-origin: 0 0; box-shadow: 0 0 15px rgba(0,0,0,.4); overflow: hidden; }
 .sheet > * { position: absolute; }
+.inner { transform-origin: 0 0; }
+.inner > * { position: absolute; }
 table.g { table-layout: fixed; border-collapse: collapse; }
 table.g td { position: relative; padding: 0; font-size: 0; line-height: 0; vertical-align: top; overflow: visible; }
 .t { position: absolute; white-space: nowrap; text-align: center; overflow: visible; outline: none; }
@@ -903,7 +956,7 @@ __SHEETS__
 
 with pdfplumber.open(pdf_path) as pdf:
     sheets = [render_page(pg, i + 1) for i, pg in enumerate(pdf.pages)]
-    pw, ph = pdf.pages[0].width, pdf.pages[0].height
+    pw, ph = target_page(pdf.pages[0].width, pdf.pages[0].height)[:2]
 
 doc = (TEMPLATE.replace('__TITLE__', esc(base_name))
                .replace('__PW__', fmt(pw)).replace('__PH__', fmt(ph))
